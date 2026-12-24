@@ -6,6 +6,11 @@
 #   Variables: KB_API_URL                = https://<το-worker-σου>.workers.dev
 #   Secrets:   ANDROID_KEYSTORE_BASE64   = (από το αρχείο github-secrets.txt)
 #              ANDROID_KEYSTORE_PASSWORD = (από το αρχείο github-secrets.txt)
+#
+# Αυτόματα: κάθε ώρα ελέγχει τον server και, μόνο αν υπάρχει νέα έκδοση, φτιάχνει νέο APK.
+# Μόνιμος σύνδεσμος λήψης (repository Public):
+#   https://github.com/<χρήστης>/<repository>/releases/latest/download/Kettlebell.apk
+# Η ίδια η εφαρμογή ενημερώνεται μόνη της από τον server, χωρίς νέα εγκατάσταση.
 
 name: Android APK
 
@@ -13,6 +18,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+  schedule:
+    - cron: '17 * * * *'   # κάθε ώρα: αν ο server έχει νέα έκδοση, φτιάχνει νέο APK
 
 permissions:
   contents: write
@@ -40,20 +47,37 @@ jobs:
           case "$KB_API_URL" in https://*) ;; *) echo "::error::Το KB_API_URL πρέπει να ξεκινά με https://"; ok=0;; esac
           [ $ok = 1 ]
 
+      - name: Υπάρχει νέα έκδοση;
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          URL="${KB_API_URL%/}"
+          NEW=$(curl -fsSL "$URL/" | grep -o "const VERSION='[^']*'" | head -1 | cut -d"'" -f2)
+          OLD=$(gh release view --repo "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null | grep -o "20[0-9.]*-[0-9]*" | head -1 || true)
+          echo "Server: $NEW · Τελευταίο APK: ${OLD:-κανένα}"
+          if [ -z "$NEW" ]; then echo "::error::Δεν απαντά ο server $URL"; exit 1; fi
+          if [ "$EVENT" = "schedule" ] && [ "$NEW" = "$OLD" ]; then echo "build=no" >> "$GITHUB_OUTPUT"; echo "Δεν υπάρχει νέα έκδοση · τίποτα να γίνει."; else echo "build=yes" >> "$GITHUB_OUTPUT"; fi
+
       - uses: actions/setup-node@v4
+        if: steps.ver.outputs.build == 'yes'
         with:
           node-version: 22
 
       - uses: actions/setup-java@v4
+        if: steps.ver.outputs.build == 'yes'
         with:
           distribution: temurin
           java-version: 21
 
       - uses: android-actions/setup-android@v3
+        if: steps.ver.outputs.build == 'yes'
         with:
           packages: platform-tools
 
       - name: Λήψη της εφαρμογής από τον server
+        if: steps.ver.outputs.build == 'yes'
         run: |
           set -e
           URL="${KB_API_URL%/}"
@@ -69,6 +93,7 @@ jobs:
           echo "Έκδοση εφαρμογής: $VER"
 
       - name: Έργο Capacitor
+        if: steps.ver.outputs.build == 'yes'
         working-directory: app
         run: |
           cat > package.json <<'EOF'
@@ -97,6 +122,7 @@ jobs:
           npx cap add android
 
       - name: Εικονίδιο, splash, έκδοση και φωνή
+        if: steps.ver.outputs.build == 'yes'
         working-directory: app
         run: |
           set -e
@@ -137,6 +163,7 @@ jobs:
           npx cap sync android
 
       - name: Build υπογεγραμμένου APK
+        if: steps.ver.outputs.build == 'yes'
         working-directory: app/android
         run: |
           echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
@@ -150,11 +177,13 @@ jobs:
           rm -f "$RUNNER_TEMP/release.keystore"
 
       - uses: actions/upload-artifact@v4
+        if: steps.ver.outputs.build == 'yes'
         with:
           name: Kettlebell-apk
           path: Kettlebell.apk
 
       - name: Δημοσίευση στα Releases
+        if: steps.ver.outputs.build == 'yes'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.${{ github.run_number }}
